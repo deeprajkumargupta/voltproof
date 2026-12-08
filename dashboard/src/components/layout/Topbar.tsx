@@ -12,6 +12,10 @@ const PAGE_META: Record<PageId, { title: string; subtitle: string }> = {
     title: 'Device Fleet',
     subtitle: 'Live distributed flexibility fleet across EV chargers, ACs, and inverters',
   },
+  owner: {
+    title: 'Owner Portal',
+    subtitle: 'Connect devices to your virtual power plant',
+  },
   scenarios: {
     title: 'Security & Attack Scenarios',
     subtitle: 'Zero-trust anomaly detection, blast-radius protection, and replay defense',

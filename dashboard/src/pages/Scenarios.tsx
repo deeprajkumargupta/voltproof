@@ -10,9 +10,18 @@ export const Scenarios: React.FC = () => {
   const clearAlerts = useLiveStore((s) => s.clearAlerts);
   const addActivity = useLiveStore((s) => s.addActivity);
   const simTime = useLiveStore((s) => s.simTime);
+  const devices = useLiveStore((s) => s.devices);
+  const connectionStatus = useLiveStore((s) => s.connectionStatus);
+  const lastTelemetryAt = useLiveStore((s) => s.lastTelemetryAt);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [simulatorStatus, setSimulatorStatus] = useState<'running' | 'stopped' | 'unknown'>('unknown');
   const [simulatorBusy, setSimulatorBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const telemetryIsFresh =
+    lastTelemetryAt !== null && now - lastTelemetryAt <= 15000;
+  const externallyRunning =
+    devices.length > 0 && connectionStatus === 'connected' && telemetryIsFresh;
+  const isRunning = externallyRunning || simulatorStatus === 'running';
 
   const refreshSimulatorStatus = useCallback(async () => {
     try {
@@ -32,7 +41,13 @@ export const Scenarios: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [refreshSimulatorStatus]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const toggleSimulator = async () => {
+    if (externallyRunning) return;
     setSimulatorBusy(true);
     try {
       const action = simulatorStatus === 'running' ? 'stop' : 'start';
@@ -58,7 +73,12 @@ export const Scenarios: React.FC = () => {
         setStatusMessage(`Backend returned HTTP ${res.status}: ${text}`);
         return;
       }
-      setStatusMessage(`Scenario "${scenario}" queued on live backend.`);
+      const result = (await res.json()) as { status?: string; defense?: string };
+      setStatusMessage(
+        result.status === 'blocked'
+          ? `Scenario "${scenario}" detected and blocked${result.defense ? ` by ${result.defense}` : ''}.`
+          : `Scenario "${scenario}" queued on live backend.`
+      );
       addActivity({
         timestamp: simTime,
         type: 'security',
@@ -79,26 +99,36 @@ export const Scenarios: React.FC = () => {
         <div>
           <h2 className="text-sm font-semibold text-[#F1F5F9]">Simulator Control</h2>
           <p className="mt-1 text-xs text-[#94A3B8]">
-            Status: <span className={simulatorStatus === 'running' ? 'text-[#22C55E]' : 'text-[#F59E0B]'}>
-              {simulatorStatus === 'unknown' ? 'Unknown' : simulatorStatus === 'running' ? 'Running' : 'Stopped'}
+            Status: <span className={isRunning ? 'text-[#22C55E]' : 'text-[#F59E0B]'}>
+              {externallyRunning
+                ? 'Running (External)'
+                : simulatorStatus === 'unknown'
+                  ? 'Unknown'
+                  : simulatorStatus === 'running'
+                    ? 'Running'
+                    : 'Stopped'}
             </span>
           </p>
         </div>
         <button
           type="button"
           role="switch"
-          aria-checked={simulatorStatus === 'running'}
+          aria-checked={isRunning}
           aria-label="Simulator Status"
           onClick={() => void toggleSimulator()}
-          disabled={simulatorBusy}
+          disabled={simulatorBusy || externallyRunning}
           className={`inline-flex items-center gap-3 rounded-full border px-5 py-3 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-            simulatorStatus === 'running'
+            isRunning
               ? 'border-[#22C55E]/50 bg-[#22C55E]/15 text-[#22C55E]'
               : 'border-[#64748B]/50 bg-[#64748B]/10 text-[#CBD5E1]'
           }`}
         >
-          <span className={`h-3 w-3 rounded-full ${simulatorStatus === 'running' ? 'bg-[#22C55E]' : 'bg-[#64748B]'}`} />
-          {simulatorBusy ? 'Updating…' : `Simulator Status: ${simulatorStatus === 'running' ? 'Running' : 'Stopped'}`}
+          <span className={`h-3 w-3 rounded-full ${isRunning ? 'bg-[#22C55E]' : 'bg-[#64748B]'}`} />
+          {simulatorBusy
+            ? 'Updating…'
+            : externallyRunning
+              ? 'Simulator Status: Running (External)'
+              : `Simulator Status: ${simulatorStatus === 'running' ? 'Running' : 'Stopped'}`}
         </button>
       </div>
 

@@ -5,6 +5,7 @@ import { useLiveStore } from './store/liveStore';
 import { useWebSocket } from './ws/useWebSocket';
 import { LiveGrid } from './pages/LiveGrid';
 import { Devices } from './pages/Devices';
+import { OwnerPortal } from './pages/OwnerPortal';
 import { Scenarios } from './pages/Scenarios';
 import { Proofs } from './pages/Proofs';
 import { SettlementLedger } from './pages/SettlementLedger';
@@ -97,6 +98,7 @@ export function App() {
         <main className="flex-1 p-6 overflow-y-auto">
           {activePage === 'live-grid' && <LiveGrid />}
           {activePage === 'devices' && <Devices />}
+          {activePage === 'owner' && <OwnerPortal />}
           {activePage === 'scenarios' && <Scenarios />}
           {activePage === 'proofs' && <Proofs />}
           {activePage === 'ledger' && <SettlementLedger />}

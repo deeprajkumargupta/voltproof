@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Activity,
   Cpu,
+  Home,
   ShieldAlert,
   FileCheck2,
   ScrollText,
@@ -15,6 +16,7 @@ import type { PageId } from '../../types';
 const NAV_ITEMS: { id: PageId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'live-grid', label: 'Live Grid', icon: Activity },
   { id: 'devices', label: 'Device Fleet', icon: Cpu },
+  { id: 'owner', label: 'Owner Portal', icon: Home },
   { id: 'scenarios', label: 'Security & Scenarios', icon: ShieldAlert },
   { id: 'proofs', label: 'Proofs & Settlement', icon: FileCheck2 },
   { id: 'ledger', label: 'Settlement Ledger', icon: ScrollText },

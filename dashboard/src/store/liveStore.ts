@@ -66,6 +66,7 @@ export function mapBackendDevice(d: BackendDeviceDTO): Device {
   return {
     id: d.id,
     name: d.id,
+    ownerId: d.owner_id,
     category: CATEGORY_MAP[d.type] ?? 'EV Charger',
     feeder: d.feeder_id || 'FDR-01',
     currentPowerKw,
@@ -77,6 +78,7 @@ export function mapBackendDevice(d: BackendDeviceDTO): Device {
     currentAction,
     trustStatus: isBlocked ? 'revoked' : d.trust_score < 0.6 ? 'flagged' : 'verified',
     lastSeen: d.last_reading?.ts ?? '--',
+    optIn: d.opt_in,
   };
 }
 
@@ -132,6 +134,7 @@ interface LiveState {
   mode: ConnectionMode;
   connectionStatus: ConnectionStatus;
   setConnectionStatus: (status: ConnectionStatus) => void;
+  lastTelemetryAt: number | null;
   lastError: string | null;
   setLastError: (err: string | null) => void;
 
@@ -170,6 +173,7 @@ interface LiveState {
   handleReset: () => void;
   addActivity: (event: Omit<ActivityEvent, 'id'>) => void;
   clearAlerts: () => void;
+  addLocalDevice: (device: Device) => void;
 }
 
 export const useLiveStore = create<LiveState>((set) => ({
@@ -187,6 +191,7 @@ export const useLiveStore = create<LiveState>((set) => ({
   mode: 'LIVE',
   connectionStatus: 'connecting',
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
+  lastTelemetryAt: null,
   lastError: null,
   setLastError: (lastError) => set({ lastError }),
 
@@ -210,7 +215,12 @@ export const useLiveStore = create<LiveState>((set) => ({
 
   hydrateSnapshot: ({ devices, proofs, anomalies, creditsBalance }) =>
     set((state) => {
-      const nextDevices = devices ? devices.map(mapBackendDevice) : state.devices;
+      const backendDevices = devices?.map(mapBackendDevice);
+      const backendIds = new Set(backendDevices?.map((device) => device.id) ?? []);
+      const localDevices = state.devices.filter(
+        (device) => device.localOnly && !backendIds.has(device.id)
+      );
+      const nextDevices = backendDevices ? [...backendDevices, ...localDevices] : state.devices;
       const nextProofs = proofs ? proofs.map(mapBackendProof) : state.proofs;
       const nextAlerts = anomalies ? anomalies.map(mapBackendAnomaly) : state.securityAlerts;
 
@@ -277,6 +287,7 @@ export const useLiveStore = create<LiveState>((set) => ({
         currentGapKw: gapKw,
         flexibleCapacityKw: round2(flexCap),
         gridSeries: nextSeries,
+        lastTelemetryAt: Date.now(),
       };
     }),
 
@@ -312,7 +323,7 @@ export const useLiveStore = create<LiveState>((set) => ({
             }
           : d
       );
-      return { devices: updatedDevices };
+      return { devices: updatedDevices, lastTelemetryAt: Date.now() };
     }),
 
   handlePlanCreated: (payload) =>
@@ -402,7 +413,7 @@ export const useLiveStore = create<LiveState>((set) => ({
         title: scenarioTitles[payload.scenario] ?? 'Security Anomaly Blocked',
         reason: payload.reason,
         affectedDevices: affected,
-        details: payload.details ?? {},
+        details: { ...(payload.details ?? {}), ...(payload.defense ? { defense: payload.defense } : {}) },
         blocked: true,
       };
 
@@ -506,6 +517,7 @@ export const useLiveStore = create<LiveState>((set) => ({
       lastPredictedGapKw: 0,
       flexibleCapacityKw: 0,
       creditsEarned: 0,
+      lastTelemetryAt: null,
       activeEventId: null,
       dispatchStatus: 'Idle',
       gridSeries: [],
@@ -523,4 +535,16 @@ export const useLiveStore = create<LiveState>((set) => ({
     })),
 
   clearAlerts: () => set({ securityAlerts: [] }),
+  addLocalDevice: (device) =>
+    set((state) => {
+      if (state.devices.some((existing) => existing.id === device.id)) return state;
+      const addedDevice = { ...device, localOnly: true };
+      return {
+        devices: [...state.devices, addedDevice],
+        flexibleCapacityKw:
+          addedDevice.status === 'active' || addedDevice.status === 'online'
+            ? round2(state.flexibleCapacityKw + addedDevice.flexibleCapacityKw)
+            : state.flexibleCapacityKw,
+      };
+    }),
 }));

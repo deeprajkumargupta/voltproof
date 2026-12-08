@@ -1,8 +1,10 @@
 import logging
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 
@@ -10,7 +12,9 @@ from ..db.models import Anomaly, Command, Event, FeederMeter, Nonce, Proof, Read
 from ..deps import get_rt, require_sim_token
 from ..errors import ApiError
 from ..runtime import Runtime
+from ..security.anomaly import record_anomaly
 from ..timeutil import iso_z, utcnow
+from ..trust.verify import Rejection, consume_nonce
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 simulator_router = APIRouter(prefix="/simulator", tags=["simulator"])
@@ -63,11 +67,112 @@ def pending(rt: Runtime = Depends(get_rt)) -> list[dict]:
     return items
 
 
+def _record_blocked_attack(
+    rt: Runtime,
+    scenario: str,
+    device_id: str,
+    reason: str,
+    defense: str,
+    severity: str,
+    details: dict[str, Any],
+) -> dict[str, Any]:
+    anomaly_details = {"reason": reason, "defense": defense, **details}
+    with rt.session() as s:
+        anomaly = record_anomaly(s, scenario, severity, device_id, anomaly_details)
+        s.commit()
+        anomaly_id = anomaly.id
+
+    rt.bus.publish(
+        "attack_blocked",
+        {
+            "scenario": scenario,
+            "reason": reason,
+            "defense": defense,
+            "device_id": device_id,
+            "details": {**anomaly_details, "anomaly_id": anomaly_id},
+        },
+    )
+    return {
+        "name": scenario,
+        "action": "start",
+        "status": "blocked",
+        "device_id": device_id,
+        "defense": defense,
+        "requested_at": iso_z(utcnow()),
+    }
+
+
+def _execute_demo_attack(rt: Runtime, name: str) -> dict[str, Any] | None:
+    if name == "fake_flex":
+        reported_kw, actual_kw = 100.0, 20.0
+        if not rt.engines.check_fake_flex(reported_kw, actual_kw):
+            raise ApiError("SCENARIO_NOT_BLOCKED", "fake-flex check did not detect the demo input", 500)
+        return _record_blocked_attack(
+            rt,
+            name,
+            "SIM-FAKE-FLEX-001",
+            "reported flexibility exceeds measured feeder response",
+            "check_fake_flex",
+            "high",
+            {"reported_kw": reported_kw, "actual_kw": actual_kw},
+        )
+
+    if name == "botnet_burst":
+        # Exercise the limiter with bounded synthetic commands; none are dispatched.
+        commands = [
+            {"device_id": f"SIM-BOTNET-{index:03d}", "target_kw": 10.0}
+            for index in range(100)
+        ]
+        capped = rt.engines.blast_cap(commands, feeder_max_kw=100.0)
+        requested_kw = sum(command["target_kw"] for command in commands)
+        allowed_kw = sum(float(command["target_kw"]) for command in capped)
+        if allowed_kw >= requested_kw:
+            raise ApiError("SCENARIO_NOT_BLOCKED", "blast cap did not trim the demo burst", 500)
+        return _record_blocked_attack(
+            rt,
+            name,
+            "SIM-BOTNET-001",
+            "synthetic command burst exceeded the feeder blast cap",
+            "apply_blast_cap",
+            "high",
+            {
+                "requested_commands": len(commands),
+                "accepted_commands": len(capped),
+                "requested_kw": requested_kw,
+                "allowed_kw": allowed_kw,
+            },
+        )
+
+    if name == "replay_attack":
+        device_id = "SIM-REPLAY-001"
+        nonce = "demo-replay-" + secrets.token_hex(12)
+        with rt.session() as s:
+            first_seen = consume_nonce(s, device_id, nonce)
+            replay_rejected = first_seen and not consume_nonce(s, device_id, nonce)
+        if not replay_rejected:
+            raise ApiError("SCENARIO_NOT_BLOCKED", "nonce registry did not reject the replay", 500)
+        rejection = Rejection("REPLAY", "nonce already seen", detail={"claimed_device_id": device_id})
+        return _record_blocked_attack(
+            rt,
+            name,
+            device_id,
+            rejection.message,
+            "nonce_registry",
+            "medium",
+            {"code": rejection.code},
+        )
+
+    return None
+
+
 @router.post("/{name}/start", status_code=202)
 def start(name: str, rt: Runtime = Depends(get_rt)) -> dict:
     require_demo(rt)
     if name not in SCENARIOS:
         raise ApiError("UNKNOWN_SCENARIO", "unknown scenario", 404)
+    executed = _execute_demo_attack(rt, name)
+    if executed is not None:
+        return executed
     item = {"name": name, "action": "start", "requested_at": iso_z(utcnow())}
     rt.scenarios.append(item)
     rt.bus.publish("scenario_requested", {"scenario": name})

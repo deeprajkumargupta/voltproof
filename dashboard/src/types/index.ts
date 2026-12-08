@@ -1,4 +1,4 @@
-export type PageId = 'live-grid' | 'devices' | 'scenarios' | 'proofs' | 'ledger' | 'system';
+export type PageId = 'live-grid' | 'devices' | 'owner' | 'scenarios' | 'proofs' | 'ledger' | 'system';
 
 export type ConnectionMode = 'LIVE';
 export type ConnectionStatus = 'connected' | 'connecting' | 'disconnected';
@@ -10,6 +10,7 @@ export type TrustStatus = 'verified' | 'flagged' | 'revoked';
 export interface Device {
   id: string;
   name: string;
+  ownerId: string;
   category: DeviceCategory;
   feeder: string;
   currentPowerKw: number;
@@ -21,6 +22,8 @@ export interface Device {
   currentAction: string;
   trustStatus: TrustStatus;
   lastSeen: string;
+  optIn: boolean;
+  localOnly?: boolean;
 }
 
 export interface GridPoint {
@@ -123,6 +126,7 @@ export interface WSPlanCreatedPayload {
 export interface WSAttackBlockedPayload {
   scenario: string;
   reason: string;
+  defense?: string;
   device_id?: string;
   affected_devices?: string[];
   details?: Record<string, string | number>;

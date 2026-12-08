@@ -244,13 +244,49 @@ def test_websocket_streams_envelopes(client, make_edge):
 
 def test_scenarios_queue_and_reset(client, app):
     assert "fake_flex" in client.get("/v1/scenarios").json()["scenarios"]
-    assert client.post("/v1/scenarios/fake_flex/start").status_code == 202
+    assert client.post("/v1/scenarios/cloud_pass/start").status_code == 202
     assert client.post("/v1/scenarios/nope/start").status_code == 404
     assert client.get("/v1/scenarios/pending").status_code == 401
     pending = client.get("/v1/scenarios/pending", headers=SIM).json()
-    assert pending[0]["name"] == "fake_flex"
+    assert pending[0]["name"] == "cloud_pass"
     assert client.get("/v1/scenarios/pending", headers=SIM).json() == []
     assert client.post("/v1/scenarios/reset").json() == {"status": "reset"}
+
+
+@pytest.mark.parametrize(
+    ("scenario", "anomaly_kind", "defense"),
+    [
+        ("fake_flex", "fake_flex", "check_fake_flex"),
+        ("botnet_burst", "botnet_burst", "apply_blast_cap"),
+        ("replay_attack", "replay_attack", "nonce_registry"),
+    ],
+)
+def test_attack_scenarios_execute_persist_and_broadcast(
+    client, app, scenario, anomaly_kind, defense
+):
+    with client.websocket_connect("/v1/ws") as websocket:
+        response = client.post(f"/v1/scenarios/{scenario}/start")
+        message = websocket.receive_json()
+    assert response.status_code == 202
+    assert response.json()["status"] == "blocked"
+    assert response.json()["defense"] == defense
+    assert message["type"] == "attack_blocked"
+    assert message["payload"]["scenario"] == scenario
+    assert message["payload"]["defense"] == defense
+    assert client.get("/v1/scenarios/pending", headers=SIM).json() == []
+
+    anomalies = client.get("/v1/security/anomalies", params={"kind": anomaly_kind}).json()
+    assert len(anomalies) == 1
+    assert anomalies[0]["device_id"] == response.json()["device_id"]
+    if scenario == "botnet_burst":
+        assert anomalies[0]["detail"]["requested_commands"] == 100
+        assert anomalies[0]["detail"]["accepted_commands"] < 100
+
+    blocked = [message for message in app.state.rt.bus.history if message["type"] == "attack_blocked"]
+    assert len(blocked) == 1
+    assert blocked[0]["payload"]["scenario"] == scenario
+    assert blocked[0]["payload"]["defense"] == defense
+    assert blocked[0]["payload"]["device_id"] == response.json()["device_id"]
 
 
 def test_scenarios_disabled_outside_demo(app_factory):
