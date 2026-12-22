@@ -3,8 +3,11 @@ import { useLiveStore } from '../store/liveStore';
 import type {
   BackendAnomalyDTO,
   BackendDeviceDTO,
+  BackendGridStatusDTO,
   BackendProofDTO,
+  EmergencyState,
   WSAttackBlockedPayload,
+  WSCommandAckedPayload,
   WSEnvelope,
   WSForecastPayload,
   WSPlanCreatedPayload,
@@ -17,11 +20,12 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/v1';
 
 async function fetchLiveSnapshot(): Promise<void> {
   try {
-    const [devicesRes, proofsRes, anomaliesRes, creditsRes] = await Promise.all([
+    const [devicesRes, proofsRes, anomaliesRes, creditsRes, gridRes] = await Promise.all([
       fetch(`${API_URL}/devices`),
       fetch(`${API_URL}/proofs`),
       fetch(`${API_URL}/security/anomalies`),
       fetch(`${API_URL}/credits/OWN-001`),
+      fetch(`${API_URL}/grid/status`),
     ]);
 
     const devices = devicesRes.ok ? ((await devicesRes.json()) as BackendDeviceDTO[]) : undefined;
@@ -32,12 +36,14 @@ async function fetchLiveSnapshot(): Promise<void> {
     const creditsBody = creditsRes.ok
       ? ((await creditsRes.json()) as { balance?: number })
       : undefined;
+    const gridStatus = gridRes.ok ? ((await gridRes.json()) as BackendGridStatusDTO) : undefined;
 
     useLiveStore.getState().hydrateSnapshot({
       devices,
       proofs,
       anomalies,
       creditsBalance: creditsBody?.balance,
+      gridStatus,
     });
   } catch {
     // Backend may still be booting; next tick/reconnect will sync
@@ -95,6 +101,13 @@ export function useWebSocket() {
               case 'plan_created':
                 s.handlePlanCreated(msg.payload as WSPlanCreatedPayload);
                 break;
+              case 'command_acked':
+                s.handleCommandAcked(msg.payload as WSCommandAckedPayload);
+                void fetchLiveSnapshot();
+                break;
+              case 'emergency_updated':
+                s.handleEmergencyUpdated(msg.payload as EmergencyState);
+                break;
               case 'event_status':
                 s.handleEventStatus(msg.payload as { event_id: string; status: string });
                 break;
@@ -112,6 +125,9 @@ export function useWebSocket() {
               }
               case 'device_quarantined':
                 s.handleDeviceQuarantined(msg.payload as { device_id: string });
+                break;
+              case 'device_released':
+                s.handleDeviceReleased(msg.payload as { device_id: string });
                 break;
               case 'proof_built':
                 void fetchLiveSnapshot();

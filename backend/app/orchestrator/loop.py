@@ -65,15 +65,21 @@ class Orchestrator:
                     return {"status": "idle"}
                 self.last_meter_id = meter.id
                 sim_time = as_utc(meter.ts)
-                rt.bus.publish(
-                    "tick",
-                    {
-                        "sim_time": iso_z(sim_time),
-                        "current_gap_kw": meter.gap_kw,
-                        "demand_kw": meter.demand_kw,
-                        "clean_supply_kw": meter.clean_supply_kw,
-                    },
-                )
+                solar_val = meter.solar_kw if (meter.solar_kw or meter.wind_kw) else meter.clean_supply_kw
+                wind_val = meter.wind_kw
+                clean_val = round(solar_val + wind_val, 2)
+                gap_val = round(max(0.0, meter.demand_kw - clean_val), 2)
+                tick_payload = {
+                    "sim_time": iso_z(sim_time),
+                    "current_gap_kw": gap_val,
+                    "demand_kw": meter.demand_kw,
+                    "clean_supply_kw": clean_val,
+                    "solar_kw": round(solar_val, 2),
+                    "wind_kw": round(wind_val, 2),
+                }
+                if rt.emergency.active:
+                    tick_payload["emergency"] = rt.emergency.to_dict()
+                rt.bus.publish("tick", tick_payload)
                 history = history_rows(meter_history(s, feeder_id, 120))
                 if len(history) < rt.settings.min_history:
                     forecast = {"status": "insufficient_history", "points": []}
@@ -118,10 +124,13 @@ class Orchestrator:
         sim_time: datetime,
         meter: FeederMeter,
         duration_min: Optional[int] = None,
+        ignore_daily_limit: bool = False,
     ) -> Optional[Event]:
         rt = self.rt
         feeder_id = meter.feeder_id
-        devices = eligible_devices(s, rt.settings, feeder_id, sim_time)
+        devices = eligible_devices(
+            s, rt.settings, feeder_id, sim_time, ignore_daily_limit=ignore_daily_limit
+        )
         if not devices:
             log.info("no eligible devices for feeder %s", feeder_id)
             return None

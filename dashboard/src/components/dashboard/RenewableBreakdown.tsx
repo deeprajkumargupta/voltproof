@@ -6,10 +6,12 @@ export const RenewableBreakdown: React.FC = () => {
   const solarKw = useLiveStore((s) => s.solarKw);
   const windKw = useLiveStore((s) => s.windKw);
   const renewableKw = useLiveStore((s) => s.renewableKw);
+  const solarCapacityKw = useLiveStore((s) => s.solarCapacityKw) || 180;
+  const windCapacityKw = useLiveStore((s) => s.windCapacityKw) || 120;
   const demandKw = useLiveStore((s) => s.demandKw);
 
-  const solarPct = renewableKw > 0 ? Math.round((solarKw / renewableKw) * 100) : 0;
-  const windPct = renewableKw > 0 ? Math.round((windKw / renewableKw) * 100) : 0;
+  const solarPct = Math.min(100, Math.round((solarKw / solarCapacityKw) * 100));
+  const windPct = Math.min(100, Math.round((windKw / windCapacityKw) * 100));
   const coveragePct = demandKw > 0 ? Math.min(100, Math.round((renewableKw / demandKw) * 100)) : 0;
 
   return (

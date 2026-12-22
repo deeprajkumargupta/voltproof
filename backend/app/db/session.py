@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -22,6 +22,34 @@ def make_engine(url: str) -> Engine:
 
         return engine
     return create_engine(url, pool_pre_ping=True)
+
+
+def ensure_schema(engine: Engine) -> None:
+    """Add newly introduced columns to existing SQLite databases without losing data."""
+    if engine.dialect.name != "sqlite":
+        return
+    migrations: dict[str, list[tuple[str, str]]] = {
+        "feeder_meter": [
+            ("solar_kw", "REAL NOT NULL DEFAULT 0.0"),
+            ("wind_kw", "REAL NOT NULL DEFAULT 0.0"),
+        ],
+        "commands": [
+            ("applied_kw", "REAL"),
+            ("previous_kw", "REAL"),
+            ("acked_at", "DATETIME"),
+        ],
+    }
+    with engine.begin() as conn:
+        for table, columns in migrations.items():
+            existing = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            }
+            if not existing:
+                continue
+            for col_name, col_def in columns:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

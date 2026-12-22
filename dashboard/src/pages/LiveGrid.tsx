@@ -1,11 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Award,
   BatteryCharging,
+  Clock,
   Cpu,
+  RotateCcw,
   Sun,
   TrendingDown,
+  Zap,
 } from 'lucide-react';
 import { round2, useLiveStore } from '../store/liveStore';
 import { KPICard } from '../components/dashboard/KPICard';
@@ -14,20 +18,229 @@ import { RenewableBreakdown } from '../components/dashboard/RenewableBreakdown';
 import { GridStatus } from '../components/dashboard/GridStatus';
 import { ActivityFeed } from '../components/dashboard/ActivityFeed';
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/v1';
+
+const SIM_TIME_PRESETS: Array<{ label: string; hour: number | null }> = [
+  { label: 'Night (02:00)', hour: 2.0 },
+  { label: 'Morning (07:30)', hour: 7.5 },
+  { label: 'Midday (12:30)', hour: 12.5 },
+  { label: 'Evening (18:00)', hour: 18.0 },
+  { label: 'Auto Clock', hour: null },
+];
+
 export const LiveGrid: React.FC = () => {
   const demandKw = useLiveStore((s) => s.demandKw);
+  const solarKw = useLiveStore((s) => s.solarKw);
+  const windKw = useLiveStore((s) => s.windKw);
   const renewableKw = useLiveStore((s) => s.renewableKw);
   const currentGapKw = useLiveStore((s) => s.currentGapKw);
   const flexibleCapacityKw = useLiveStore((s) => s.flexibleCapacityKw);
   const devices = useLiveStore((s) => s.devices);
   const creditsEarned = useLiveStore((s) => s.creditsEarned);
+  const emergency = useLiveStore((s) => s.emergency);
+  const activeEventId = useLiveStore((s) => s.activeEventId);
+  const simHourOverride = useLiveStore((s) => s.simHourOverride);
+  const handleEmergencyUpdated = useLiveStore((s) => s.handleEmergencyUpdated);
+
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const hasActiveEvent = emergency.active || Boolean(activeEventId);
 
   const activeDevices = devices.filter(
-    (d) => d.status === 'active' || d.status === 'online'
+    (d) => d.status === 'active' || d.status === 'online' || d.status === 'flex_active'
   ).length;
+
+  const formatApiError = (raw: string, status: number): string => {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { code?: string; message?: string } };
+      if (parsed.error?.code === 'EVENT_ACTIVE' || parsed.error?.code === 'EMERGENCY_ACTIVE') {
+        return 'A dispatch event is already active. Click "Resolve / Reset" to clear it first.';
+      }
+      if (parsed.error?.message) return parsed.error.message;
+    } catch {
+      // fall through
+    }
+    return raw || `Request failed (HTTP ${status})`;
+  };
+
+  const triggerEmergency = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/grid/emergency`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ additional_demand_kw: 150, duration_min: 12 }),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(formatApiError(text, res.status));
+      }
+      const data = await res.json();
+      handleEmergencyUpdated(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to start emergency');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetEmergency = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/grid/emergency/reset`, { method: 'POST' });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      handleEmergencyUpdated(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset emergency');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setSimTime = async (hour: number | null) => {
+    try {
+      await fetch(`${API_URL}/grid/sim-time`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hour }),
+      });
+      useLiveStore.setState({ simHourOverride: hour });
+    } catch {
+      // Ignore transient errors
+    }
+  };
+
+  const emergencyBadge = emergency.active
+    ? emergency.status === 'resolved'
+      ? { text: 'BALANCED', cls: 'bg-[#22C55E]/15 text-[#22C55E] border-[#22C55E]/40' }
+      : { text: 'GRID STRESS DETECTED', cls: 'bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/40' }
+    : { text: 'NORMAL', cls: 'bg-[#22C55E]/15 text-[#22C55E] border-[#22C55E]/40' };
 
   return (
     <div className="space-y-6">
+      {/* Emergency Demand Surge Control Panel */}
+      <div
+        className={`rounded-xl border p-5 transition-colors ${
+          emergency.active
+            ? 'bg-[#EF4444]/5 border-[#EF4444]/50'
+            : 'bg-[#111B2B] border-[#243247]'
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <AlertTriangle
+                className={`w-4 h-4 ${emergency.active ? 'text-[#EF4444]' : 'text-[#F59E0B]'}`}
+              />
+              <h2 className="text-sm font-semibold text-[#F1F5F9]">
+                Emergency Demand Surge & Dispatch Control
+              </h2>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wide border ${emergencyBadge.cls}`}
+              >
+                {emergencyBadge.text}
+              </span>
+            </div>
+            <p className="text-xs text-[#94A3B8]">{emergency.phase}</p>
+            {errorMsg && <p className="text-xs text-[#EF4444]">{errorMsg}</p>}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void triggerEmergency()}
+              disabled={busy || hasActiveEvent}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#EF4444] hover:bg-[#DC2626] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition-colors"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Simulate Emergency
+            </button>
+            <button
+              type="button"
+              onClick={() => void resetEmergency()}
+              disabled={busy || !hasActiveEvent}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#080D18] hover:bg-[#1E293B] border border-[#243247] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-[#F1F5F9] transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Resolve / Reset
+            </button>
+          </div>
+        </div>
+
+        {/* Emergency Dispatch Metrics */}
+        {emergency.active && (
+          <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div className="p-2.5 rounded-lg bg-[#080D18] border border-[#243247]">
+              <div className="text-[#94A3B8] text-[10px]">Initial Demand</div>
+              <div className="font-mono font-semibold text-[#F1F5F9] mt-0.5">
+                {round2(emergency.initial_demand_kw).toFixed(2)} kW
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#080D18] border border-[#EF4444]/30">
+              <div className="text-[#94A3B8] text-[10px]">Added Surge</div>
+              <div className="font-mono font-semibold text-[#EF4444] mt-0.5">
+                +{round2(emergency.additional_demand_kw).toFixed(2)} kW
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#080D18] border border-[#243247]">
+              <div className="text-[#94A3B8] text-[10px]">Available Flex</div>
+              <div className="font-mono font-semibold text-[#38BDF8] mt-0.5">
+                {round2(emergency.available_flex_kw).toFixed(2)} kW
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#080D18] border border-[#243247]">
+              <div className="text-[#94A3B8] text-[10px]">Requested Reduction</div>
+              <div className="font-mono font-semibold text-[#F59E0B] mt-0.5">
+                -{round2(emergency.requested_reduction_kw).toFixed(2)} kW
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#080D18] border border-[#22C55E]/30">
+              <div className="text-[#94A3B8] text-[10px]">Actual Reduction</div>
+              <div className="font-mono font-semibold text-[#22C55E] mt-0.5">
+                -{round2(emergency.actual_reduction_kw).toFixed(2)} kW
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#080D18] border border-[#F59E0B]/30">
+              <div className="text-[#94A3B8] text-[10px]">Remaining Gap</div>
+              <div className="font-mono font-semibold text-[#F59E0B] mt-0.5">
+                {round2(emergency.remaining_gap_kw).toFixed(2)} kW
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Simulation Time-of-Day Controls for Demo */}
+        <div className="mt-4 pt-3 border-t border-[#243247]/70 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[#94A3B8] mr-1">
+            <Clock className="w-3.5 h-3.5 text-[#38BDF8]" />
+            Simulation Time:
+          </span>
+          {SIM_TIME_PRESETS.map((preset) => {
+            const active = simHourOverride === preset.hour;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => void setSimTime(preset.hour)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                  active
+                    ? 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/40'
+                    : 'bg-[#080D18] text-[#94A3B8] border-[#243247] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <KPICard
@@ -42,7 +255,7 @@ export const LiveGrid: React.FC = () => {
           label="Renewable Gen"
           value={round2(renewableKw).toFixed(2)}
           unit="kW"
-          subtext="Solar + Wind combined"
+          subtext={`Solar ${round2(solarKw).toFixed(1)} + Wind ${round2(windKw).toFixed(1)}`}
           icon={<Sun className="w-4 h-4" />}
           accent="green"
         />

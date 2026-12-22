@@ -24,7 +24,7 @@ if _REPO_ROOT not in sys.path:
 from .api import commands, devices, events, grid, health, proofs, readings, scenarios, security, ws
 from .config import Settings
 from .db.base import Base
-from .db.session import make_engine, make_session_factory
+from .db.session import ensure_schema, make_engine, make_session_factory
 from .engines import load_engines
 from .errors import ApiError
 from .events.bus import EventBus
@@ -108,6 +108,7 @@ def create_app(settings: Optional[Settings] = None, use_real_engines: bool = Tru
     )
     engine = make_engine(settings.database_url)
     Base.metadata.create_all(engine)
+    ensure_schema(engine)
     rt = Runtime(
         settings=settings,
         engine=engine,

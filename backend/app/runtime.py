@@ -43,6 +43,55 @@ def load_salt(settings: Settings) -> str:
 
 
 @dataclass
+class EmergencyState:
+    active: bool = False
+    status: str = "normal"
+    event_id: Optional[str] = None
+    initial_demand_kw: float = 0.0
+    additional_demand_kw: float = 0.0
+    clean_supply_kw: float = 0.0
+    available_flex_kw: float = 0.0
+    requested_reduction_kw: float = 0.0
+    actual_reduction_kw: float = 0.0
+    remaining_gap_kw: float = 0.0
+    started_at: Optional[str] = None
+    phase: str = "Grid operating within normal balance"
+    trimmed_by_blast_limit: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "active": self.active,
+            "status": self.status,
+            "event_id": self.event_id,
+            "initial_demand_kw": round(self.initial_demand_kw, 2),
+            "additional_demand_kw": round(self.additional_demand_kw, 2),
+            "clean_supply_kw": round(self.clean_supply_kw, 2),
+            "available_flex_kw": round(self.available_flex_kw, 2),
+            "requested_reduction_kw": round(self.requested_reduction_kw, 2),
+            "actual_reduction_kw": round(self.actual_reduction_kw, 2),
+            "remaining_gap_kw": round(self.remaining_gap_kw, 2),
+            "started_at": self.started_at,
+            "phase": self.phase,
+            "trimmed_by_blast_limit": self.trimmed_by_blast_limit,
+        }
+
+    def reset(self) -> None:
+        self.active = False
+        self.status = "normal"
+        self.event_id = None
+        self.initial_demand_kw = 0.0
+        self.additional_demand_kw = 0.0
+        self.clean_supply_kw = 0.0
+        self.available_flex_kw = 0.0
+        self.requested_reduction_kw = 0.0
+        self.actual_reduction_kw = 0.0
+        self.remaining_gap_kw = 0.0
+        self.started_at = None
+        self.phase = "Grid operating within normal balance"
+        self.trimmed_by_blast_limit = False
+
+
+@dataclass
 class Runtime:
     settings: Settings
     engine: Engine
@@ -55,6 +104,9 @@ class Runtime:
     device_salt: str
     scenarios: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
     orchestrator: Optional[Any] = None
+    emergency: EmergencyState = field(default_factory=EmergencyState)
+    sim_hour_override: Optional[float] = None
+    sim_reset_counter: int = 0
 
     @contextmanager
     def session(self) -> Iterator[Session]:

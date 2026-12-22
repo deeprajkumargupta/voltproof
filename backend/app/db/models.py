@@ -60,6 +60,8 @@ class FeederMeter(Base):
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     demand_kw: Mapped[float] = mapped_column(Float)
     clean_supply_kw: Mapped[float] = mapped_column(Float)
+    solar_kw: Mapped[float] = mapped_column(Float, default=0.0)
+    wind_kw: Mapped[float] = mapped_column(Float, default=0.0)
     max_import_kw: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     gap_kw: Mapped[float] = mapped_column(Float)
 
@@ -94,6 +96,9 @@ class Command(Base):
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     refusal_reason: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    applied_kw: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    previous_kw: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    acked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Proof(Base):

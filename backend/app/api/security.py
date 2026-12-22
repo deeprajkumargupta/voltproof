@@ -55,7 +55,11 @@ def release(device_id: str, rt: Runtime = Depends(get_rt)) -> dict:
         if device.status != "quarantined":
             raise ApiError("NOT_QUARANTINED", "device is not quarantined", 409)
         device.status = "active"
-        device.trust_score = max(device.trust_score, rt.settings.min_trust + 0.1)
+        release_trust = max(
+            rt.settings.min_trust,
+            rt.settings.quarantine_trust + 0.1,
+        )
+        device.trust_score = min(1.0, max(device.trust_score, release_trust))
         s.commit()
         rt.bus.publish("device_released", {"device_id": device_id})
         return device_dict(device)

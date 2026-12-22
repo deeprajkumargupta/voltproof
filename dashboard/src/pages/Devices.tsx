@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Search, Cpu, Zap, ShieldAlert, WifiOff } from 'lucide-react';
 import { useLiveStore } from '../store/liveStore';
+import { voltproofApi } from '../api/client';
 import type { DeviceCategory, DeviceStatus } from '../types';
 
 const STATUS_STYLES: Record<DeviceStatus, { badge: string; label: string; border: string }> = {
@@ -45,6 +46,21 @@ export const Devices: React.FC = () => {
   const devices = useLiveStore((s) => s.devices);
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | DeviceCategory>('ALL');
   const [search, setSearch] = useState('');
+  const [releaseInProgress, setReleaseInProgress] = useState<string | null>(null);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+
+  const handleRelease = async (deviceId: string) => {
+    setReleaseInProgress(deviceId);
+    setReleaseError(null);
+    try {
+      await voltproofApi.releaseDevice(deviceId);
+      useLiveStore.getState().handleDeviceReleased({ device_id: deviceId });
+    } catch (error) {
+      setReleaseError(error instanceof Error ? error.message : 'Failed to release device');
+    } finally {
+      setReleaseInProgress(null);
+    }
+  };
 
   const filtered = useMemo(() => {
     return devices.filter((d) => {
@@ -62,7 +78,10 @@ export const Devices: React.FC = () => {
   const counts = useMemo(() => {
     return {
       total: devices.length,
-      flex: devices.filter((d) => d.status === 'flex_active' || d.dispatchState === 'shifting').length,
+      active: devices.filter(
+        (d) => d.status === 'active' || d.status === 'online' || d.status === 'flex_active'
+      ).length,
+      flex: devices.filter((d) => d.status === 'flex_active').length,
       quarantined: devices.filter((d) => d.status === 'quarantined').length,
       offline: devices.filter((d) => d.status === 'offline' || d.status === 'revoked').length,
     };
@@ -90,6 +109,7 @@ export const Devices: React.FC = () => {
 
         <div className="flex items-center gap-3">
           <div className="hidden sm:flex items-center gap-3 text-xs text-[#94A3B8]">
+            <span className="text-[#22C55E]">{counts.active}/{counts.total} Active</span>
             <span className="text-[#38BDF8]">{counts.flex} Flex Active</span>
             <span className="text-[#EF4444]">{counts.quarantined} Quarantined</span>
             <span>{counts.offline} Offline</span>
@@ -142,12 +162,20 @@ export const Devices: React.FC = () => {
                 </div>
               </div>
 
-              {device.status === 'flex_active' && device.targetReductionKw > 0 && (
-                <div className="mt-2 px-2.5 py-1.5 rounded bg-[#38BDF8]/10 border border-[#38BDF8]/25 text-[11px] text-[#38BDF8] flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <Zap className="w-3 h-3" /> Target Reduction
-                  </span>
-                  <span className="font-mono font-semibold">-{device.targetReductionKw} kW</span>
+              {device.status === 'flex_active' && device.appliedReductionKw > 0 && (
+                <div className="mt-2 px-2.5 py-1.5 rounded bg-[#38BDF8]/10 border border-[#38BDF8]/25 text-[11px] text-[#38BDF8] space-y-0.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1">
+                      <Zap className="w-3 h-3" /> Actual Reduction
+                    </span>
+                    <span className="font-mono font-semibold">-{device.appliedReductionKw.toFixed(2)} kW</span>
+                  </div>
+                  {device.previousPowerKw !== null && (
+                    <div className="flex items-center justify-between text-[10px] text-[#94A3B8]">
+                      <span>Before: {device.previousPowerKw.toFixed(2)} kW</span>
+                      <span>Now: {device.currentPowerKw.toFixed(2)} kW</span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -163,10 +191,25 @@ export const Devices: React.FC = () => {
                   )}
                 </span>
               </div>
+              {device.status === 'quarantined' && (
+                <button
+                  type="button"
+                  disabled={releaseInProgress === device.id}
+                  onClick={() => void handleRelease(device.id)}
+                  className="mt-3 w-full rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 px-3 py-1.5 text-xs font-medium text-[#22C55E] hover:bg-[#22C55E]/20 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {releaseInProgress === device.id ? 'Releasing...' : 'Release from quarantine'}
+                </button>
+              )}
             </div>
           );
         })}
       </div>
+      {releaseError && (
+        <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#F87171]">
+          {releaseError}
+        </div>
+      )}
     </div>
   );
 };

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     event_duration_min: int = 12
     baseline_window: int = 10
     min_history: int = 5
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:5173,http://localhost:5174"
     demo_mode: bool = True
     allow_stub_engines: bool = True
     orchestrator_enabled: bool = True

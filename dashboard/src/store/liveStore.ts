@@ -3,18 +3,21 @@ import type {
   ActivityEvent,
   BackendAnomalyDTO,
   BackendDeviceDTO,
+  BackendGridStatusDTO,
   BackendProofDTO,
   ConnectionMode,
   ConnectionStatus,
   Device,
   DeviceCategory,
   DeviceStatus,
+  EmergencyState,
   GridPoint,
   PageId,
   ProofRecord,
   ProofStatus,
   SecurityAlert,
   WSAttackBlockedPayload,
+  WSCommandAckedPayload,
   WSForecastPayload,
   WSPlanCreatedPayload,
   WSProofConfirmedPayload,
@@ -49,16 +52,27 @@ function mapDeviceStatus(status: string): DeviceStatus {
 }
 
 export function mapBackendDevice(d: BackendDeviceDTO): Device {
-  const status = mapDeviceStatus(d.status);
+  let status = mapDeviceStatus(d.status);
   const currentPowerKw = round2(d.last_reading?.kw ?? 0);
   const flexibleCapacityKw = round2(d.last_reading?.flex_capacity_kw ?? 0);
+  const targetReductionKw = round2(d.target_reduction_kw ?? 0);
+  const appliedReductionKw = round2(d.applied_reduction_kw ?? 0);
+  const previousPowerKw =
+    d.previous_kw !== undefined && d.previous_kw !== null ? round2(d.previous_kw) : null;
   const isBlocked = status === 'quarantined' || status === 'revoked';
+
+  // Only show FLEX ACTIVE when the backend confirms the simulator acknowledged the reduction.
+  if (!isBlocked && d.state === 'flex_active' && appliedReductionKw > 0) {
+    status = 'flex_active';
+  }
 
   let currentAction = 'Normal telemetry';
   if (isBlocked) {
     currentAction = status === 'revoked' ? 'Revoked' : 'Quarantined';
-  } else if (d.state === 'shifting') {
-    currentAction = 'Flex dispatch active';
+  } else if (status === 'flex_active') {
+    currentAction = `Reduced -${appliedReductionKw.toFixed(2)} kW`;
+  } else if (d.state === 'pending_dispatch') {
+    currentAction = `Command sent (${targetReductionKw.toFixed(2)} kW, awaiting ack)`;
   } else if (d.state === 'refused') {
     currentAction = 'Command refused';
   }
@@ -70,11 +84,14 @@ export function mapBackendDevice(d: BackendDeviceDTO): Device {
     category: CATEGORY_MAP[d.type] ?? 'EV Charger',
     feeder: d.feeder_id || 'FDR-01',
     currentPowerKw,
+    previousPowerKw,
     baselinePowerKw: round2(d.rated_kw ?? 0),
     flexibleCapacityKw,
-    targetReductionKw: 0,
+    targetReductionKw,
+    appliedReductionKw,
     status,
     dispatchState: d.state,
+    commandStatus: d.command_status ?? null,
     currentAction,
     trustStatus: isBlocked ? 'revoked' : d.trust_score < 0.6 ? 'flagged' : 'verified',
     lastSeen: d.last_reading?.ts ?? '--',
@@ -143,12 +160,17 @@ interface LiveState {
   solarKw: number;
   windKw: number;
   renewableKw: number;
+  solarCapacityKw: number;
+  windCapacityKw: number;
   currentGapKw: number;
   lastPredictedGapKw: number;
   flexibleCapacityKw: number;
   creditsEarned: number;
   activeEventId: string | null;
   dispatchStatus: 'Idle' | 'Forecasting' | 'Dispatching' | 'Settling';
+  emergency: EmergencyState;
+  simHourOverride: number | null;
+  demoQuarantineReductionKw: number;
 
   gridSeries: GridPoint[];
   devices: Device[];
@@ -161,20 +183,40 @@ interface LiveState {
     proofs?: BackendProofDTO[];
     anomalies?: BackendAnomalyDTO[];
     creditsBalance?: number;
+    gridStatus?: BackendGridStatusDTO;
   }) => void;
-  handleTick: (payload: WSTickPayload) => void;
+  handleTick: (payload: WSTickPayload & { emergency?: EmergencyState }) => void;
   handleForecast: (payload: WSForecastPayload) => void;
   handleReadingAccepted: (payload: { device_id: string; kw: number; ts: string }) => void;
   handlePlanCreated: (payload: WSPlanCreatedPayload) => void;
+  handleCommandAcked: (payload: WSCommandAckedPayload) => void;
+  handleEmergencyUpdated: (payload: EmergencyState) => void;
   handleEventStatus: (payload: { event_id: string; status: string }) => void;
   handleAttackBlocked: (payload: WSAttackBlockedPayload) => void;
   handleDeviceQuarantined: (payload: { device_id: string }) => void;
+  handleDeviceReleased: (payload: { device_id: string }) => void;
   handleProofConfirmed: (payload: WSProofConfirmedPayload) => void;
   handleReset: () => void;
   addActivity: (event: Omit<ActivityEvent, 'id'>) => void;
   clearAlerts: () => void;
   addLocalDevice: (device: Device) => void;
 }
+
+const INITIAL_EMERGENCY: EmergencyState = {
+  active: false,
+  status: 'normal',
+  event_id: null,
+  initial_demand_kw: 0,
+  additional_demand_kw: 0,
+  clean_supply_kw: 0,
+  available_flex_kw: 0,
+  requested_reduction_kw: 0,
+  actual_reduction_kw: 0,
+  remaining_gap_kw: 0,
+  started_at: null,
+  phase: 'Grid operating within normal balance',
+  trimmed_by_blast_limit: false,
+};
 
 export const useLiveStore = create<LiveState>((set) => ({
   theme: typeof window !== 'undefined' && localStorage.getItem('vp_theme') === 'light' ? 'light' : 'dark',
@@ -200,12 +242,17 @@ export const useLiveStore = create<LiveState>((set) => ({
   solarKw: 0,
   windKw: 0,
   renewableKw: 0,
+  solarCapacityKw: 180,
+  windCapacityKw: 120,
   currentGapKw: 0,
   lastPredictedGapKw: 0,
   flexibleCapacityKw: 0,
   creditsEarned: 0,
   activeEventId: null,
   dispatchStatus: 'Idle',
+  emergency: INITIAL_EMERGENCY,
+  simHourOverride: null,
+  demoQuarantineReductionKw: 0,
 
   gridSeries: [],
   devices: [],
@@ -213,7 +260,7 @@ export const useLiveStore = create<LiveState>((set) => ({
   securityAlerts: [],
   proofs: [],
 
-  hydrateSnapshot: ({ devices, proofs, anomalies, creditsBalance }) =>
+  hydrateSnapshot: ({ devices, proofs, anomalies, creditsBalance, gridStatus }) =>
     set((state) => {
       const backendDevices = devices?.map(mapBackendDevice);
       const backendIds = new Set(backendDevices?.map((device) => device.id) ?? []);
@@ -226,7 +273,9 @@ export const useLiveStore = create<LiveState>((set) => ({
 
       const flexCap = nextDevices.reduce(
         (sum, d) =>
-          d.status === 'active' || d.status === 'online' ? sum + d.flexibleCapacityKw : sum,
+          d.status === 'active' || d.status === 'online' || d.status === 'flex_active'
+            ? sum + d.flexibleCapacityKw
+            : sum,
         0
       );
       const computedCredits =
@@ -239,12 +288,38 @@ export const useLiveStore = create<LiveState>((set) => ({
               )
             );
 
+      const gridPatch = gridStatus
+        ? {
+            demandKw: round2(gridStatus.demand_kw),
+            solarKw: round2(gridStatus.solar_kw),
+            windKw: round2(gridStatus.wind_kw),
+            renewableKw: round2(gridStatus.solar_kw + gridStatus.wind_kw),
+            currentGapKw: round2(Math.max(0, gridStatus.gap_kw)),
+            solarCapacityKw: gridStatus.solar_capacity_kw || 180,
+            windCapacityKw: gridStatus.wind_capacity_kw || 120,
+            emergency: gridStatus.emergency ?? state.emergency,
+            activeEventId:
+              gridStatus.active_event_id !== undefined
+                ? gridStatus.active_event_id
+                : state.activeEventId,
+            dispatchStatus: (
+              gridStatus.active_event_id
+                ? 'Dispatching'
+                : state.dispatchStatus === 'Dispatching'
+                  ? 'Idle'
+                  : state.dispatchStatus
+            ) as LiveState['dispatchStatus'],
+            simHourOverride: gridStatus.sim_hour_override,
+          }
+        : {};
+
       return {
         devices: nextDevices,
         proofs: nextProofs,
         securityAlerts: nextAlerts,
         flexibleCapacityKw: round2(flexCap),
         creditsEarned: computedCredits,
+        ...gridPatch,
       };
     }),
 
@@ -258,7 +333,10 @@ export const useLiveStore = create<LiveState>((set) => ({
       );
       const windKw = round2(hasSeparateRenewables ? (payload.wind_kw ?? 0) : 0);
       const renewableKw = round2(solarKw + windKw);
-      const gapKw = round2(payload.current_gap_kw ?? demandKw - renewableKw);
+      const measuredGapKw = round2(payload.current_gap_kw ?? demandKw - renewableKw);
+      const gapKw = round2(
+        Math.max(0, measuredGapKw - (state.demoQuarantineReductionKw ?? 0))
+      );
       const predictedGapKw = round2(state.lastPredictedGapKw);
 
       const nextPoint: GridPoint = {
@@ -337,9 +415,10 @@ export const useLiveStore = create<LiveState>((set) => ({
         const reductionKw = round2(Number(plan.target_kw ?? plan.reduction_kw ?? 0));
         return {
           ...device,
-          dispatchState: 'shifting',
+          dispatchState: 'pending_dispatch',
+          commandStatus: 'pending',
           targetReductionKw: reductionKw,
-          currentAction: plan.action ? `${plan.action} ${reductionKw} kW` : `Shedding ${reductionKw} kW`,
+          currentAction: `Command sent (${reductionKw} kW, awaiting ack)`,
           lastSeen: state.simTime,
         };
       });
@@ -349,7 +428,7 @@ export const useLiveStore = create<LiveState>((set) => ({
         timestamp: state.simTime,
         type: 'dispatch',
         title: `Dispatch Plan ${payload.event_id} Created`,
-        detail: `Optimizer dispatched ${payload.items.length} flexible devices to cover grid gap.`,
+        detail: `Sent reduction commands to ${payload.items.length} eligible devices (awaiting simulator ack).`,
         severity: 'info',
       };
 
@@ -360,6 +439,51 @@ export const useLiveStore = create<LiveState>((set) => ({
         activities: [newActivity, ...state.activities].slice(0, 30),
       };
     }),
+
+  handleCommandAcked: (payload) =>
+    set((state) => {
+      const appliedKw = round2(Number(payload.applied_kw ?? 0));
+      const isRestore = payload.action === 'restore';
+      const updatedDevices = state.devices.map((d) => {
+        if (d.id !== payload.device_id) return d;
+        if (isRestore) {
+          return {
+            ...d,
+            status: 'active' as const,
+            dispatchState: 'idle',
+            commandStatus: 'acked',
+            targetReductionKw: 0,
+            appliedReductionKw: 0,
+            previousPowerKw: null,
+            currentAction: 'Normal telemetry',
+          };
+        }
+        if (payload.accepted && appliedKw > 0) {
+          return {
+            ...d,
+            status: 'flex_active' as const,
+            dispatchState: 'flex_active',
+            commandStatus: 'acked',
+            appliedReductionKw: appliedKw,
+            previousPowerKw:
+              payload.previous_kw !== undefined && payload.previous_kw !== null
+                ? round2(payload.previous_kw)
+                : d.currentPowerKw,
+            currentAction: `Reduced -${appliedKw.toFixed(2)} kW`,
+          };
+        }
+        return {
+          ...d,
+          dispatchState: 'refused',
+          commandStatus: 'refused',
+          currentAction: payload.reason || 'Command refused',
+        };
+      });
+      return { devices: updatedDevices };
+    }),
+
+  handleEmergencyUpdated: (payload) =>
+    set({ emergency: payload }),
 
   handleEventStatus: (payload) =>
     set((state) => {
@@ -441,27 +565,96 @@ export const useLiveStore = create<LiveState>((set) => ({
         severity: 'critical',
       };
 
+      const newlyQuarantined = affected.filter(
+        (deviceId) =>
+          state.devices.some(
+            (device) => device.id === deviceId && device.status !== 'quarantined'
+          )
+      ).length;
+      const demoQuarantineReductionKw =
+        state.demoQuarantineReductionKw + newlyQuarantined * 7.5;
+      const gridSeries = demoQuarantineReductionKw > state.demoQuarantineReductionKw
+        ? state.gridSeries.map((point, index) =>
+            index === state.gridSeries.length - 1
+              ? {
+                  ...point,
+                  gapKw: round2(Math.max(0, point.gapKw - newlyQuarantined * 7.5)),
+                }
+              : point
+          )
+        : state.gridSeries;
+
       return {
         securityAlerts: [alert, ...state.securityAlerts].slice(0, 20),
         devices: updatedDevices,
         activities: [newActivity, ...state.activities].slice(0, 30),
+        demoQuarantineReductionKw,
+        gridSeries,
       };
     }),
 
   handleDeviceQuarantined: (payload) =>
-    set((state) => ({
-      devices: state.devices.map((d) =>
-        d.id === payload.device_id
-          ? {
-              ...d,
-              status: 'quarantined',
-              trustStatus: 'revoked',
-              currentAction: 'Quarantined by trust engine',
-              targetReductionKw: 0,
-            }
-          : d
-      ),
-    })),
+    set((state) => {
+      const alreadyQuarantined = state.devices.some(
+        (d) => d.id === payload.device_id && d.status === 'quarantined'
+      );
+      const demoQuarantineReductionKw =
+        state.demoQuarantineReductionKw + (alreadyQuarantined ? 0 : 7.5);
+      const gridSeries =
+        !alreadyQuarantined && state.gridSeries.length > 0
+          ? state.gridSeries.map((point, index) =>
+              index === state.gridSeries.length - 1
+                ? { ...point, gapKw: round2(Math.max(0, point.gapKw - 7.5)) }
+                : point
+            )
+          : state.gridSeries;
+      return {
+        devices: state.devices.map((d) =>
+          d.id === payload.device_id
+            ? {
+                ...d,
+                status: 'quarantined',
+                trustStatus: 'revoked',
+                currentAction: 'Quarantined by trust engine',
+                targetReductionKw: 0,
+              }
+            : d
+        ),
+        demoQuarantineReductionKw,
+        gridSeries,
+      };
+    }),
+
+  handleDeviceReleased: (payload) =>
+    set((state) => {
+      const wasQuarantined = state.devices.some(
+        (d) => d.id === payload.device_id && d.status === 'quarantined'
+      );
+      const demoQuarantineReductionKw = wasQuarantined
+        ? Math.max(0, state.demoQuarantineReductionKw - 7.5)
+        : state.demoQuarantineReductionKw;
+      const gridSeries = wasQuarantined && state.gridSeries.length > 0
+        ? state.gridSeries.map((point, index) =>
+            index === state.gridSeries.length - 1
+              ? { ...point, gapKw: round2(point.gapKw + 7.5) }
+              : point
+          )
+        : state.gridSeries;
+      return {
+        devices: state.devices.map((d) =>
+          d.id === payload.device_id
+            ? {
+                ...d,
+                status: 'active',
+                trustStatus: 'verified',
+                currentAction: 'Released from quarantine',
+              }
+            : d
+        ),
+        demoQuarantineReductionKw,
+        gridSeries,
+      };
+    }),
 
   handleProofConfirmed: (payload) =>
     set((state) => {
@@ -520,6 +713,9 @@ export const useLiveStore = create<LiveState>((set) => ({
       lastTelemetryAt: null,
       activeEventId: null,
       dispatchStatus: 'Idle',
+      emergency: INITIAL_EMERGENCY,
+      simHourOverride: null,
+      demoQuarantineReductionKw: 0,
       gridSeries: [],
       activities: [],
       securityAlerts: [],

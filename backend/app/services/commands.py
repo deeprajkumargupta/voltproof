@@ -7,11 +7,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import Command
+from ..db.models import Command, Reading
 from ..errors import ApiError
 from ..runtime import Runtime
 from ..schemas import SignedAck
-from ..timeutil import as_utc, iso_z
+from ..timeutil import as_utc, iso_z, utcnow
 from ..trust.signing import sign_message, verify_message
 from ..trust.verify import REJECTION_HTTP, Rejection, consume_nonce, load_active_device
 from .ingest import handle_rejection
@@ -110,13 +110,68 @@ def handle_ack(rt: Runtime, raw: Any) -> dict[str, Any]:
             raise ApiError("ALREADY_ACKED", "command already acknowledged", 409)
         command.status = "acked" if ack.accepted else "refused"
         command.refusal_reason = None if ack.accepted else (ack.reason or "refused")
+        applied_val = float(ack.applied_kw) if (ack.accepted and ack.applied_kw is not None) else 0.0
+        command.applied_kw = round(applied_val, 4)
+        command.acked_at = as_utc(ack.ts) if ack.ts else utcnow()
+        if command.previous_kw is None:
+            prev_row = s.scalars(
+                select(Reading)
+                .where(Reading.device_id == device.id)
+                .order_by(Reading.id.desc())
+                .limit(1)
+            ).first()
+            if prev_row is not None:
+                command.previous_kw = round(float(prev_row.kw), 4)
         s.commit()
+
+        emergency_snapshot = None
+        if rt.emergency.active and rt.emergency.event_id == command.event_id:
+            event_cmds = s.scalars(
+                select(Command).where(
+                    Command.event_id == command.event_id,
+                    Command.action != "restore",
+                )
+            ).all()
+            acked_reduction = sum(
+                float(c.applied_kw or 0.0) for c in event_cmds if c.status == "acked"
+            )
+            acked_count = sum(1 for c in event_cmds if c.status == "acked")
+            total_count = len(event_cmds)
+            rt.emergency.actual_reduction_kw = round(acked_reduction, 2)
+            base_gap = max(
+                0.0,
+                rt.emergency.initial_demand_kw
+                + rt.emergency.additional_demand_kw
+                - rt.emergency.clean_supply_kw,
+            )
+            rt.emergency.remaining_gap_kw = round(max(0.0, base_gap - acked_reduction), 2)
+            if acked_count >= total_count and total_count > 0:
+                if rt.emergency.remaining_gap_kw <= 1e-2:
+                    rt.emergency.status = "resolved"
+                    rt.emergency.phase = "Full grid gap covered by verified device reductions"
+                else:
+                    rt.emergency.status = "active"
+                    rt.emergency.phase = (
+                        f"Partial relief applied ({acked_count}/{total_count} devices active). "
+                        f"Remaining shortfall: {rt.emergency.remaining_gap_kw:.2f} kW"
+                    )
+            else:
+                rt.emergency.status = "dispatching"
+                rt.emergency.phase = f"Applying dispatch ({acked_count}/{total_count} devices acknowledged)"
+            emergency_snapshot = rt.emergency.to_dict()
+
         payload = {
             "command_id": command.id,
+            "event_id": command.event_id,
             "device_id": device.id,
+            "action": command.action,
             "accepted": ack.accepted,
             "reason": ack.reason,
-            "applied_kw": ack.applied_kw,
+            "target_kw": command.target_kw,
+            "applied_kw": command.applied_kw,
+            "previous_kw": command.previous_kw,
         }
     rt.bus.publish("command_acked", payload)
-    return {"status": "ok", "command_id": ack.command_id}
+    if emergency_snapshot is not None:
+        rt.bus.publish("emergency_updated", emergency_snapshot)
+    return {"status": "ok", "command_id": ack.command_id, "applied_kw": payload["applied_kw"]}

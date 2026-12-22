@@ -25,4 +25,8 @@ export const voltproofApi = {
     apiRequest<unknown>('/devices', { method: 'POST', body: JSON.stringify(body) }),
   postCommand: (body: unknown) =>
     apiRequest<unknown>('/commands', { method: 'POST', body: JSON.stringify(body) }),
+  releaseDevice: (deviceId: string) =>
+    apiRequest<unknown>(`/security/quarantine/${encodeURIComponent(deviceId)}/release`, {
+      method: 'POST',
+    }),
 };

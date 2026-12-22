@@ -54,7 +54,22 @@ class MeterTick(BaseModel):
     ts: datetime
     demand_kw: float = Field(allow_inf_nan=False)
     clean_supply_kw: float = Field(allow_inf_nan=False)
+    solar_kw: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    wind_kw: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
     max_import_kw: Optional[float] = Field(default=None, allow_inf_nan=False)
+
+
+class EmergencyTrigger(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    additional_demand_kw: float = Field(default=150.0, gt=0.0, le=500.0, allow_inf_nan=False)
+    duration_min: int = Field(default=12, gt=0, le=240)
+
+
+class SimTimeOverride(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    hour: Optional[float] = Field(default=None, ge=0.0, lt=24.0, allow_inf_nan=False)
 
 
 class ManualEvent(BaseModel):

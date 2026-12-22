@@ -14,16 +14,63 @@ export interface Device {
   category: DeviceCategory;
   feeder: string;
   currentPowerKw: number;
+  previousPowerKw: number | null;
   baselinePowerKw: number;
   flexibleCapacityKw: number;
   targetReductionKw: number;
+  appliedReductionKw: number;
   status: DeviceStatus;
   dispatchState?: string;
+  commandStatus?: string | null;
   currentAction: string;
   trustStatus: TrustStatus;
   lastSeen: string;
   optIn: boolean;
   localOnly?: boolean;
+}
+
+export interface EmergencyState {
+  active: boolean;
+  status: 'normal' | 'stressed' | 'dispatching' | 'active' | 'resolved' | string;
+  event_id: string | null;
+  initial_demand_kw: number;
+  additional_demand_kw: number;
+  clean_supply_kw: number;
+  available_flex_kw: number;
+  requested_reduction_kw: number;
+  actual_reduction_kw: number;
+  remaining_gap_kw: number;
+  started_at: string | null;
+  phase: string;
+  trimmed_by_blast_limit?: boolean;
+}
+
+export interface BackendGridStatusDTO {
+  feeder_id: string;
+  ts: string | null;
+  demand_kw: number;
+  solar_kw: number;
+  wind_kw: number;
+  clean_supply_kw: number;
+  gap_kw: number;
+  solar_capacity_kw: number;
+  wind_capacity_kw: number;
+  available_flex_kw: number;
+  active_event_id?: string | null;
+  emergency: EmergencyState;
+  sim_hour_override: number | null;
+}
+
+export interface WSCommandAckedPayload {
+  command_id: string;
+  event_id?: string;
+  device_id: string;
+  action?: string;
+  accepted: boolean;
+  reason?: string | null;
+  target_kw?: number;
+  applied_kw?: number;
+  previous_kw?: number | null;
 }
 
 export interface GridPoint {
@@ -159,6 +206,10 @@ export interface BackendDeviceDTO {
     kw: number;
     flex_capacity_kw: number;
   } | null;
+  target_reduction_kw?: number;
+  applied_reduction_kw?: number;
+  previous_kw?: number | null;
+  command_status?: string | null;
 }
 
 export interface BackendProofDTO {

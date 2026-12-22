@@ -40,7 +40,11 @@ def events_today(s: Session, device_id: str, sim_time: datetime) -> int:
 
 
 def eligible_devices(
-    s: Session, settings: Settings, feeder_id: str, sim_time: datetime
+    s: Session,
+    settings: Settings,
+    feeder_id: str,
+    sim_time: datetime,
+    ignore_daily_limit: bool = False,
 ) -> list[dict[str, Any]]:
     devices = s.scalars(
         select(Device).where(
@@ -53,7 +57,7 @@ def eligible_devices(
         reading = latest.get(d.id)
         if reading is None or d.trust_score < settings.min_trust or reading.flex_capacity_kw <= 0:
             continue
-        if events_today(s, d.id, sim_time) >= settings.max_events_per_day:
+        if not ignore_daily_limit and events_today(s, d.id, sim_time) >= settings.max_events_per_day:
             continue
         hours = None
         if d.last_flex_at is not None:
@@ -89,6 +93,10 @@ def snapshot_baselines(
     devices: dict[str, Any] = {}
     for device_id in device_ids:
         rows = readings_before(s, device_id, sim_time, window)
+        if not rows:
+            latest_map = latest_readings(s, [device_id])
+            if device_id in latest_map:
+                rows = [latest_map[device_id]]
         if not rows:
             continue
         baseline_kw = sum(r.kw for r in rows) / len(rows)
