@@ -46,6 +46,22 @@ def summary(rt: Runtime = Depends(get_rt)) -> dict:
         }
 
 
+@router.post("/quarantine/{device_id}")
+def quarantine(device_id: str, rt: Runtime = Depends(get_rt)) -> dict:
+    with rt.session() as s:
+        device = s.get(Device, device_id)
+        if device is None:
+            raise ApiError("NOT_FOUND", "device not found", 404)
+        if device.status in {"quarantined", "revoked", "offline"}:
+            raise ApiError("NOT_QUARANTINABLE", "device cannot be quarantined", 409)
+
+        device.status = "quarantined"
+        device.trust_score = min(device.trust_score, rt.settings.quarantine_trust)
+        s.commit()
+        rt.bus.publish("device_quarantined", {"device_id": device_id})
+        return device_dict(device)
+
+
 @router.post("/quarantine/{device_id}/release")
 def release(device_id: str, rt: Runtime = Depends(get_rt)) -> dict:
     with rt.session() as s:

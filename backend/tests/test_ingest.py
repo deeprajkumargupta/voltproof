@@ -137,6 +137,16 @@ def test_quarantined_device_blocked_and_release(client, make_edge, app):
     assert edge.send(at(0), 1.0).status_code == 202
 
 
+def test_manual_quarantine(client, make_edge):
+    make_edge("EV-001")
+    quarantined = client.post("/v1/security/quarantine/EV-001")
+    assert quarantined.status_code == 200
+    assert quarantined.json()["status"] == "quarantined"
+
+    already_quarantined = client.post("/v1/security/quarantine/EV-001")
+    assert already_quarantined.status_code == 409
+
+
 def test_repeated_floods_quarantine_device(client, make_edge):
     edge = make_edge("EV-001", rated_kw=10.0)
     for _ in range(5):

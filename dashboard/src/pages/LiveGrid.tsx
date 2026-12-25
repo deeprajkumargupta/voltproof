@@ -7,11 +7,13 @@ import {
   Clock,
   Cpu,
   RotateCcw,
+  ShieldAlert,
   Sun,
   TrendingDown,
   Zap,
 } from 'lucide-react';
 import { round2, useLiveStore } from '../store/liveStore';
+import { voltproofApi } from '../api/client';
 import { KPICard } from '../components/dashboard/KPICard';
 import { GapChart } from '../components/dashboard/GapChart';
 import { RenewableBreakdown } from '../components/dashboard/RenewableBreakdown';
@@ -41,14 +43,20 @@ export const LiveGrid: React.FC = () => {
   const activeEventId = useLiveStore((s) => s.activeEventId);
   const simHourOverride = useLiveStore((s) => s.simHourOverride);
   const handleEmergencyUpdated = useLiveStore((s) => s.handleEmergencyUpdated);
+  const handleDeviceQuarantined = useLiveStore((s) => s.handleDeviceQuarantined);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [quarantineInProgress, setQuarantineInProgress] = useState<string | null>(null);
+  const [quarantineError, setQuarantineError] = useState<string | null>(null);
   const hasActiveEvent = emergency.active || Boolean(activeEventId);
 
   const activeDevices = devices.filter(
     (d) => d.status === 'active' || d.status === 'online' || d.status === 'flex_active'
   ).length;
+  const quarantinableDevices = devices.filter(
+    (d) => d.status !== 'quarantined' && d.status !== 'offline' && d.status !== 'revoked'
+  );
 
   const formatApiError = (raw: string, status: number): string => {
     try {
@@ -113,6 +121,19 @@ export const LiveGrid: React.FC = () => {
       useLiveStore.setState({ simHourOverride: hour });
     } catch {
       // Ignore transient errors
+    }
+  };
+
+  const quarantineDevice = async (deviceId: string) => {
+    setQuarantineInProgress(deviceId);
+    setQuarantineError(null);
+    try {
+      await voltproofApi.quarantineDevice(deviceId);
+      handleDeviceQuarantined({ device_id: deviceId });
+    } catch (err) {
+      setQuarantineError(err instanceof Error ? err.message : `Failed to quarantine ${deviceId}`);
+    } finally {
+      setQuarantineInProgress(null);
     }
   };
 
@@ -239,6 +260,56 @@ export const LiveGrid: React.FC = () => {
             );
           })}
         </div>
+      </div>
+
+      {/* Manual Quarantine */}
+      <div className="rounded-xl border border-[#243247] bg-[#111B2B] p-5">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-[#F59E0B]" />
+              <h2 className="text-sm font-semibold text-[#F1F5F9]">Manual Device Quarantine</h2>
+            </div>
+            <p className="mt-1 text-xs text-[#94A3B8]">
+              Quarantine a device directly. Each quarantine reduces the displayed live grid gap.
+            </p>
+          </div>
+          <span className="rounded border border-[#243247] bg-[#080D18] px-2 py-1 text-[10px] font-semibold text-[#94A3B8]">
+            {quarantinableDevices.length} AVAILABLE
+          </span>
+        </div>
+
+        {quarantineError && (
+          <p className="mt-3 text-xs text-[#EF4444]">{quarantineError}</p>
+        )}
+
+        {quarantinableDevices.length === 0 ? (
+          <p className="mt-4 text-xs text-[#94A3B8]">No devices are available to quarantine.</p>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+            {quarantinableDevices.map((device) => (
+              <div
+                key={device.id}
+                className="flex items-center justify-between gap-3 rounded-lg border border-[#243247] bg-[#080D18] px-3 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium text-[#F1F5F9]">{device.name}</div>
+                  <div className="mt-0.5 truncate font-mono text-[10px] text-[#94A3B8]">
+                    {device.id} · {device.status}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void quarantineDevice(device.id)}
+                  disabled={quarantineInProgress !== null}
+                  className="shrink-0 rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#EF4444] hover:bg-[#EF4444]/20 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {quarantineInProgress === device.id ? 'Quarantining...' : 'Quarantine'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* KPI Grid */}

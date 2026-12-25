@@ -622,6 +622,9 @@ export const useLiveStore = create<LiveState>((set) => ({
         ),
         demoQuarantineReductionKw,
         gridSeries,
+        currentGapKw: alreadyQuarantined
+          ? state.currentGapKw
+          : round2(Math.max(0, state.currentGapKw - 7.5)),
       };
     }),
 
@@ -653,6 +656,9 @@ export const useLiveStore = create<LiveState>((set) => ({
         ),
         demoQuarantineReductionKw,
         gridSeries,
+        currentGapKw: wasQuarantined
+          ? round2(state.currentGapKw + 7.5)
+          : state.currentGapKw,
       };
     }),
 
